@@ -1,7 +1,7 @@
 -- VLC 3 for macOS. All file paths passed to the shell are single-quoted.
 function descriptor()
- return {title="OpenAI Subtitles",version="0.5.1",author="VLC OpenAI Subtitles contributors",
- shortdesc="OpenAI Subtitles 0.5.1",description="Whisper Turbo with local cache and Chinese subtitles",capabilities={}}
+ return {title="OpenAI Subtitles",version="0.6.0",author="VLC OpenAI Subtitles contributors",
+ shortdesc="OpenAI Subtitles 0.6.0",description="Whisper Turbo with local cache and Chinese subtitles",capabilities={}}
 end
 local job,channel,clock
 local function quote(s) return "'"..s:gsub("'","'\\''").."'" end
@@ -17,7 +17,7 @@ local function notice(s)
  if vlc.osd then pcall(vlc.osd.message,s,1,"top",4000000) end
 end
 local function run()
- vlc.msg.info("OpenAI Subtitles 0.5.1: "..type(vlc.osd).." / "..type(vlc.keep_alive).." / "..type(vlc.strings.make_path))
+ vlc.msg.info("OpenAI Subtitles 0.6.0: "..type(vlc.osd).." / "..type(vlc.keep_alive).." / "..type(vlc.strings.make_path))
  local item=vlc.input.item()
  if item and not item:uri():match("^file:///") then notice("Open a local video first"); return end
  local uri=item and item:uri()
@@ -27,14 +27,14 @@ local function run()
  local ready=io.open(root.."/venv/complete","r")
  if not ready then notice("Missing Python environment. See README."); return end
  ready:close()
- if read(root.."/Studio5/engine.py")=="" then notice("OpenAISubs/Studio5/engine.py missing"); return end
+ if read(root.."/Studio6/engine.py")=="" then notice("OpenAISubs/Studio6/engine.py missing"); return end
  local handle=assert(io.popen("/usr/bin/mktemp -d "..quote(root.."/session-XXXXXXXX")))
  job=handle:read("*l"); handle:close(); assert(job)
 
  local function pos() return math.max(0,math.floor((vlc.var.get(vlc.object.input(),"time") or 0)/1000)) end
  put(job.."/position",tostring(uri and pos() or 0))
  put(job.."/media",path)
- local launch=quote(py).." -IB "..quote(root.."/Studio5/clock.py").." "..quote(job).." </dev/null 2>/dev/null"
+ local launch=quote(py).." -IB "..quote(root.."/Studio6/clock.py").." "..quote(job).." </dev/null 2>/dev/null"
  if not uri then os.execute(launch.." >/dev/null &"); job=nil; return end
  clock=assert(io.popen(launch,"r"))
  local loaded=""
