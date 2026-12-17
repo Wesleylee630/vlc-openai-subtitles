@@ -1,0 +1,18 @@
+name: Source privacy
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Scan tracked files and history without printing matched values
+        run: python3 -IB scan.py --history
+      - name: Test the local spending and privacy controls
+        run: python3 -IB Tests/test_security.py
