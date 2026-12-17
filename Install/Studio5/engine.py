@@ -230,27 +230,71 @@ def embedded(src,index):
             if st.codec_context.name in ('ass','ssa'): s=s.split(',',8)[-1]
             if s.strip(): yield max(0,a),b if b>a else a+2200,plain(s)
 
-def audio(src,start,end,track):
-    import av,numpy as np
-    with media(src) as f:
-        stream=f.streams.audio[track]; origin=(f.start_time or 0)/1e6
-        if start: f.seek(int((origin+start)*1e6),backward=True)
-        buf=np.zeros(round((end-start)*16000),dtype=np.float32)
-        center=None; res=None
-        for frame in f.decode(stream):
-            if frame.time is None: continue
-            if frame.time-origin>=end: break
-            if res is None:
-                channels=[ch.name for ch in frame.layout.channels]
-                if len(channels)>=6 and 'FC' in channels: center=channels.index('FC')
-                res=av.AudioResampler(format='fltp',layout=frame.layout.name if center is not None else 'mono',rate=16000)
-            for fr in res.resample(frame):
-                off=round(((fr.time if fr.time is not None else frame.time)-origin-start)*16000)
-                x=fr.to_ndarray()
-                signal=x[0] if center is None else x[center]
-                lo=max(0,off); hi=min(len(buf),off+len(signal))
-                if hi>lo: buf[lo:hi]=signal[lo-off:hi-off]
+class AudioWindows:
+    """Keep the demuxer and resampler alive. Cache one window for boundary padding."""
+    def __init__(self,src,track):
+        self.src=src
+        self.track=track
+        self.frames=None
+        self.last=None
+        self.pending=None
+
+    def close(self):
+        if self.frames is not None:
+            self.frames.close()
+        self.frames=self.pending=self.last=None
+
+    def decode(self,start):
+        import av, numpy as np
+        with media(self.src) as f:
+            st=f.streams.audio[self.track]
+            origin=(f.start_time or 0)/1e6
+            if start:
+                f.seek(int((origin+start)*1e6),backward=True)
+            res=None
+            center=None
+            for frame in f.decode(st):
+                if frame.time is None:continue
+                if res is None:
+                    names=[ch.name for ch in frame.layout.channels]
+                    if len(names)>=6 and 'FC' in names:center=names.index('FC')
+                    res=av.AudioResampler(format='fltp',layout=frame.layout.name if center is not None else 'mono',rate=16000)
+                for out in res.resample(frame):
+                    t=frame.time if out.time is None else out.time
+                    yield round((t-origin)*16000),out.to_ndarray()[center or 0].copy()
+            if res is not None:
+                for out in res.resample(None):
+                    if out.time is not None:
+                        yield round((out.time-origin)*16000),out.to_ndarray()[center or 0].copy()
+
+    def read(self,start,end):
+        import numpy as np
+        left,right=round(start*16000),round(end*16000)
+        buf=np.zeros(right-left,dtype=np.float32)
+        def add(offset,data):
+            a=max(left,offset)
+            b=min(right,offset+len(data))
+            if b>a:buf[a-left:b-left]=data[a-offset:b-offset]
+        if self.last and self.last[0]<=left<=self.last[1]<=right:
+            add(self.last[0],self.last[2])
+        else:
+            self.close()
+            self.frames=self.decode(start)
+        while True:
+            if self.pending is None:self.pending=next(self.frames,None)
+            if self.pending is None:break
+            off,samples=self.pending
+            if off>=right:break
+            add(off,samples)
+            if off+len(samples)>right:break
+            self.pending=None
+        self.last=(left,right,buf)
         return buf
+
+def audio(src,start,end,track):
+    stream=AudioWindows(src,track)
+    try:return stream.read(start,end)
+    finally:stream.close()
 
 def device_count():
     try:
@@ -348,7 +392,7 @@ def diagnose(progress):
     sample=TURBO/'jp-test.wav'
     if not sample.exists() or hashlib.sha256(sample.read_bytes()).hexdigest()!='bd1b9533cfa176b8c2a71ecb4821a02bc86fa368d096373efe8d8dceafb35634':
         raise ValueError('请先安装指定的日语测试样本。')
-    stats={'mps_available':device_count(),'version':'0.5.1'}
+    stats={'mps_available':device_count(),'version':'0.6.0'}
     result=TURBO/'benchmark.json'
     write(result,json.dumps(stats))
     for device in ('mps','cpu'):
@@ -383,7 +427,7 @@ class Reader:
         self.src=src; _,self.kind,self.idx=choice[:3]
         self.profile=profile(choice)
         self.lang="en" if self.profile=="fast" else self.profile
-        self.model=None;self.warm=None
+        self.model=None;self.warm=None;self.audio_stream=None
         self.child=None
         self.direct='cpu'
         self.device='auto' if len(choice)<5 else choice[4]
@@ -416,6 +460,9 @@ class Reader:
         self.report('CPU · GPU 不可用，已回退' if self.device=='fallback' else 'CPU · INT8')
         return self.decode(start,end)
     def close(self):
+        if self.audio_stream is not None:
+            self.audio_stream.close()
+            self.audio_stream=None
         if self.child:
             self.child.close();self.child=None
     def prepare(self):
@@ -432,7 +479,11 @@ class Reader:
     def decode(self,start,end):
         self.prepare()
         left=max(0,start-0.6)
-        x=audio(self.src,left,end+0.6,self.idx)
+        stream=self.audio_stream
+        if stream is None or (stream.src,stream.track)!=(self.src,self.idx):
+            if stream is not None:stream.close()
+            self.audio_stream=AudioWindows(self.src,self.idx)
+        x=self.audio_stream.read(left,end+0.6)
         segs,info=self.model.transcribe(x,language=self.lang,task='transcribe',beam_size=1,word_timestamps=True,
              vad_filter=True,vad_parameters=dict(min_silence_duration_ms=420),condition_on_previous_text=False)
         if self.lang is None and info.language_probability>=0.80 and info.duration_after_vad>1.0:
@@ -455,11 +506,14 @@ class Reader:
         s=clean(''.join(w.word for w in words))
         if s and b>a: out.append((a,b,s))
 
-def fingerprint(src,choice):
+def fingerprint(src,choice,original=False):
     def meta(p):
         st=p.stat()
         return (str(p),st.st_size,st.st_mtime_ns)
     _,kind,i=choice[:3]
+    if original:
+        identity=(meta(src),kind,meta(i) if kind=='srt' else i,'raw-v1',profile(choice) if kind=='audio' else 'original')
+        return digest(repr(identity).encode())[:24]
     base=hashlib.sha256(repr((meta(src),kind,meta(i) if kind=='srt' else i,MODEL,'v4',profile(choice) if kind=='audio' else 'original')).encode()).hexdigest()[:24]
     return digest((base+'|'+choice[5]).encode())[:24] if len(choice)>5 and choice[5] else base
 
@@ -527,7 +581,7 @@ def create_only(target,data):
                 n=ctypes.get_errno()
                 raise OSError(n,os.strerror(n),str(target))
 
-def save_sidecar(src,data):
+def save_sidecar(src,data,tag=None,fallback_tag=None):
     name=src.stem
     if not data.strip(): raise ValueError('没有可导出的字幕。')
     portable=(name.encode('utf-8')[:184].decode('utf-8','ignore') or 'Video')
@@ -537,9 +591,15 @@ def save_sidecar(src,data):
             if fallback: ledger.private_dir(parent)
             for i in range(100):
                 suffix=('.srt','.zh.srt','.OpenAI.zh.srt')[i] if i<3 else f'.OpenAI.{i-1}.zh.srt'
+                if tag:
+                    suffix=f'.{tag}.srt' if i==0 else f'.OpenAI.{i}.{tag}.srt'
+                elif fallback_tag and i:
+                    suffix=f'.{fallback_tag}.srt' if i==1 else f'.OpenAI.{i}.{fallback_tag}.srt'
                 dest=parent/((portable if fallback else name)+suffix)
                 if dest==src: continue
-                if not same_bytes(dest,data):
+                if same_bytes(dest,data):
+                    return dest
+                else:
                     try: create_only(dest,data)
                     except FileExistsError: continue
                 if not fallback:
@@ -607,12 +667,280 @@ def exclusive(directory):
         except BlockingIOError:raise ValueError('另一个任务正在处理这条音轨。请先停止旧任务。')
         yield
 
+def original_copy(rows):
+    return [[a,b,v,None] for a,b,v,_ in rows]
+
+
+def language_tag(choice, reader):
+    if choice[1]=='audio':
+        lang=profile(choice) or getattr(reader,'lang',None)
+        if lang=='fast':return 'en'
+        if lang in ('ja','en','ko'):return lang
+    else:
+        for pattern,tag in ((r'\b(ja|jpn)\b','ja'),(r'\b(en|eng)\b','en'),(r'\b(ko|kor)\b','ko')):
+            if re.search(pattern,choice[0],re.I):return tag
+    return 'original'
+
+
+def export_set(src,job,rows,choice,reader,both,source_only,extras,check,raw_folder):
+    if not rows:raise ValueError('没有识别到对白，请检查音轨。')
+    check()
+    tag=language_tag(choice,reader)
+    if tag=='original':
+        try:
+            cached_tag=(raw_folder/'language').read_text()
+            if cached_tag in ('ja','en','ko'):tag=cached_tag
+        except OSError:pass
+    if source_only or extras:
+        text=render(original_copy(rows),False)[0].encode()
+        if choice[1]=='srt':
+            # The selected sidecar already is the original. Never mark it as generated.
+            original=choice[2]
+        else:
+            original=save_sidecar(src,text,tag)
+        if source_only:
+            write(job/'srt',str(original))
+            write(job/'exported',str(original))
+            return
+    missing=sum(not r[3] for r in rows)
+    if missing:
+        tmp=job/'preview.srt'
+        write(tmp,render(rows,both)[0])
+        write(job/'srt',str(tmp))
+        write(job/'incomplete',str(missing))
+        return
+    check()
+    if extras:
+        # The selected language variant gets the bare stem for VLC autoload.
+        other='zh' if both else 'bilingual'
+        save_sidecar(src,render(rows,not both)[0].encode(),other)
+    check()
+    path=save_sidecar(src,render(rows,both)[0].encode(),None,
+                      fallback_tag='bilingual' if both else 'zh')
+    write(job/'srt',str(path))
+    write(job/'exported',str(path))
+
+
+def accelerated(src,job,key,mode,both,update,check,choice,limit,folder,raw_folder,
+                warm=None,usage=lambda u,s:None,parallel=3,extras=True):
+    """One ordered source producer, up to three independently checkpointed consumers."""
+    from collections import deque
+    if not 0<limit<=86400:raise ValueError('请选择不超过 24 小时的本地影片。')
+    if type(parallel) is not int or not 1<=parallel<=3:raise ValueError('请选择 1 至 3 个并行请求。')
+    source_only=mode=='source'
+    glossary=choice[5] if len(choice)>5 else ''
+    previous=ROOT/'cache'/fingerprint(src,choice[:5])
+    cells=range(0,limit,6)
+    blocks={}
+    ready=deque()
+    finished=set()
+    pending={}
+    lock=threading.Lock()
+    stopping=threading.Event()
+    reader=None
+    reading=None
+    revision=time.time_ns()//1000000
+    last_send=0
+    last_window=None
+    active_key=None
+
+    def guard():
+        check()
+        if stopping.is_set():raise CancelledError()
+
+    def position():
+        return min(limit-1,max(0,int((job/'position').read_text())//1000))
+
+    def acquire(cells_to_read):
+        nonlocal reader
+        result={}
+        for t in cells_to_read:
+            guard()
+            cached=load_block(folder,t)
+            raw=load_block(raw_folder,t)
+            if raw is None and cached is None and previous!=folder:
+                legacy=load_block(previous,t)
+                if legacy is not None:raw=original_copy(legacy)
+            if cached is not None:
+                result[t]=cached
+            elif raw is not None:
+                result[t]=original_copy(raw)
+            else:
+                result[t]=None
+        group=[]
+        for t in [*cells_to_read,None]:
+            if t is not None and result[t] is None:
+                group.append(t)
+                continue
+            if not group:continue
+            guard()
+            if reader is None:
+                reader=Reader(src,choice)
+                reader.warm=warm
+                reader.report=lambda value:update(('backend',value))
+            start=group[0]
+            end=min(limit,group[-1]+6)
+            parts=reader(start,end)
+            for stamp in group:result[stamp]=[]
+            for a,b,v in parts:
+                if start*1000<=a<end*1000 and b>a:
+                    result[a//6000*6].append([a,b,v,None])
+            tag=language_tag(choice,reader)
+            if tag!='original':write(raw_folder/'language',tag)
+            group=[]
+        for t,part in result.items():
+            if load_block(raw_folder,t) is None:
+                write(raw_folder/f'{t}.json',json.dumps(original_copy(part),ensure_ascii=False))
+            if not source_only and load_block(folder,t) is None:
+                write(folder/f'{t}.json',json.dumps(part,ensure_ascii=False))
+        return result
+
+    def run_batch(rows,ctx,credential):
+        guard()
+        def commit(values,attempt):
+            with lock:
+                affected=set()
+                for i,z in values.items():
+                    if z:
+                        row=rows[i]
+                        row[3]=z
+                        affected.add(row[0]//6000*6)
+                for t in affected:
+                    write(folder/f'{t}.json',json.dumps(blocks[t],ensure_ascii=False))
+        translated=translate([r[2] for r in rows],credential,context=ctx,check=guard,
+                 glossary=glossary,report=update,usage=usage,commit=commit)
+        diff={i:z for i,z in enumerate(translated) if z and rows[i][3]!=z}
+        if diff:commit(diff,0)
+        return {r[0]//6000*6 for r in rows}
+
+    def before(first):
+        pos=first[0]//6000*6
+        ctx=[]
+        for t in range(pos,max(-1,pos-180),-6):
+            ctx[:0]=[[r[2],r[3] or ''] for r in blocks.get(t,[]) if r[0]<first[0]]
+            if len(ctx)>=8:break
+        return ctx[-8:]
+
+    def publish(now):
+        nonlocal revision,last_send,last_window
+        current=now//6*6
+        live=[]
+        with lock:
+            for t in range(max(0,current-60),current+126,6):
+                for row in blocks.get(t,[]):
+                    if source_only:live.append([*row[:3],None])
+                    elif both or row[3]:live.append(list(row))
+        revision+=1
+        write(job/'cues',render(live,both and not source_only)[1])
+        write(job/'rev',str(revision))
+        ahead=current
+        while ahead in finished:ahead+=6
+        count=sum(len(batch) for batch in pending.values())+len(ready)
+        progress=len(finished)/len(cells)
+        update(('progress',progress,max(0,min(limit,ahead)-now),count))
+        info=f'原文 {len(blocks)*100//len(cells)}%'
+        if not source_only:info+=f'   ·   译文 {int(progress*100)}%   ·   翻译中 {len(pending)} 批'
+        update(info)
+        last_send=time.monotonic()
+        last_window=current
+
+    last=position()
+    near=last//6*6
+    remaining=deque([*range(near,limit,6),*range(0,near,6)])
+    urgent=not source_only
+    first_window=True
+    due=False
+    producer=ThreadPoolExecutor(1)
+    consumers=ThreadPoolExecutor(parallel)
+    try:
+        while True:
+            guard()
+            now=position()
+            jumped=not source_only and (now>last+3 or now<last-2)
+            last=now
+            if jumped:
+                near=now//6*6
+                remaining=deque(sorted(remaining,key=lambda t:(t<near,t)))
+                ready=deque(sorted(ready,key=lambda r:(r[0]<near*1000,r[0])))
+                first_window=True
+                urgent=True
+            dirty=jumped
+            for future in list(pending):
+                if future.done():
+                    changed=future.result()
+                    del pending[future]
+                    for t in changed:
+                        if all(r[3] for r in blocks[t]):finished.add(t)
+                    dirty=True
+            if reading is not None and reading.done():
+                items=reading.result()
+                reading=None
+                for t,part in items.items():
+                    blocks[t]=part
+                    if source_only or all(r[3] for r in part):
+                        finished.add(t)
+                    else:
+                        ready.extend(r for r in part if not r[3])
+                if urgent:
+                    near=now//6*6
+                    ready=deque(sorted(ready,key=lambda r:(r[0]<near*1000,r[0])))
+                dirty=True
+            # Keep decoding while the network waits. A seek only changes the order of unfinished work.
+            if reading is None and remaining:
+                size=1 if first_window and not source_only else (5 if choice[1]=='audio' else 25)
+                take=[remaining.popleft()]
+                while len(take)<size and remaining and remaining[0]==take[-1]+6:
+                    take.append(remaining.popleft())
+                reading=producer.submit(acquire,take)
+                first_window=False
+            drained=not remaining and reading is None
+            while ready and len(pending)<parallel:
+                # Small first batch for playback. Later batches combine across 6s cache boundaries.
+                urgent_now=urgent and -35<=ready[0][0]//1000-now<36
+                if urgent and not urgent_now and not drained and now//6*6 not in blocks:break
+                batch=[]
+                size=0
+                for row in ready:
+                    n=len(row[2].encode('utf-8'))
+                    if batch and (len(batch)>=(4 if urgent_now else 24) or size+n>4100 or
+                                  row[0]<batch[-1][0] or row[0]-batch[-1][0]>120000):break
+                    batch.append(row)
+                    size+=n
+                if not urgent_now and not drained and len(batch)==len(ready) and len(batch)<24 and size<4100:
+                    # Do not wait for 24 lines while the viewer approaches untranslated speech.
+                    if choice[1]!='audio' or batch[0][0]//1000-now>12:break
+                guard()
+                if active_key is None:active_key=key() if callable(key) else key
+                for _ in batch:ready.popleft()
+                ctx=before(batch[0])
+                pending[consumers.submit(run_batch,batch,ctx,active_key)]=batch
+                urgent=False
+                dirty=True
+            due=due or dirty
+            if jumped or last_window!=now//6*6 or (due and time.monotonic()-last_send>=.15):
+                publish(now)
+                due=False
+            if drained and not pending and not ready:break
+            wait(list(pending)+([reading] if reading is not None else []),timeout=.08,return_when=FIRST_COMPLETED)
+        guard()
+        publish(now)
+        rows=[row for t in cells for row in blocks[t]]
+        export_set(src,job,rows,choice,reader,both,source_only,extras,guard,raw_folder)
+    finally:
+        stopping.set()
+        consumers.shutdown(wait=True,cancel_futures=True)
+        producer.shutdown(wait=True,cancel_futures=True)
+        if reader is not None and hasattr(reader,'close'):reader.close()
+
 def process(src,job,key,mode,bilingual,update,check,choice,limit,**opts):
     folder=ROOT/'cache'/fingerprint(src,choice)
-    with exclusive(folder):
-        return timeline(src,job,key,mode,bilingual,update,check,choice,limit,folder,**opts)
+    raw_folder=ROOT/'cache'/fingerprint(src,choice,original=True)
+    with exclusive(raw_folder),exclusive(folder):
+        if mode in ('source','fast'):
+            return accelerated(src,job,key,mode,bilingual,update,check,choice,limit,folder,raw_folder,**opts)
+        return timeline(src,job,key,mode,bilingual,update,check,choice,limit,folder,raw_folder,**opts)
 
-def timeline(src,job,key,mode,bilingual,update,check,choice,limit,folder,
+def timeline(src,job,key,mode,bilingual,update,check,choice,limit,folder,raw_folder,
              warm=None,usage=lambda u,s:None):
     if limit>86400:raise ValueError('请选择不超过 24 小时的影片。')
     if limit<=0:raise ValueError('未知时长，请使用有时间轴的本地文件。')
@@ -658,6 +986,7 @@ def timeline(src,job,key,mode,bilingual,update,check,choice,limit,folder,
         result=[];group=[]
         for t in cells+[None]:
             saved=load_block(folder,t) if t is not None else None
+            if t is not None and saved is None:saved=load_block(raw_folder,t)
             if t is not None and saved is None:
                 group.append(t);continue
             if group:
@@ -665,6 +994,10 @@ def timeline(src,job,key,mode,bilingual,update,check,choice,limit,folder,
                 result.extend([a,b,v,None] for a,b,v in raw)
                 group=[]
             if saved:result.extend(saved)
+        for t in cells:
+            if load_block(raw_folder,t) is None:
+                part=[r for r in result if t*1000<=r[0]<(t+6)*1000]
+                write(raw_folder/f'{t}.json',json.dumps(original_copy(part),ensure_ascii=False))
         return result
     def convert(cells,cues,context,token):
         def guard():
@@ -758,8 +1091,8 @@ def timeline(src,job,key,mode,bilingual,update,check,choice,limit,folder,
             if jobs:wait(jobs,timeout=.09,return_when=FIRST_COMPLETED)
     finally:
         ended.set()
-        if getattr(reader,'child',None):reader.close()
-        recog.shutdown(False,cancel_futures=True)
+        recog.shutdown(True,cancel_futures=True)
+        if hasattr(reader,'close'):reader.close()
         # Keep the cache lock until any already-billed in-flight responses have been recorded.
         trans.shutdown(True,cancel_futures=True)
 
@@ -890,7 +1223,8 @@ def gui(job):
                 ch=choices[cmd['track']]+(list(PROFILES.values())[cmd['language']],
                     'auto' if cmd.get('gpu') else 'cpu',db.terms(movie))
             folder=fingerprint(src,ch)
-            db.touch(folder,movie)
+            if mode!='source':db.touch(folder,movie)
+            if mode!='export':db.touch(fingerprint(src,ch,original=True),movie)
             if mode=='export':
                 if not reuse_complete(src,job,ch,duration,both,check):
                     send(status='缓存不完整，请选择对应来源并补齐。');return
@@ -913,12 +1247,15 @@ def gui(job):
                         Keyring().set_password('VLC OpenAI Subtitles','OpenAI',secret)
                     return secret
                 if ch[1]!='audio' or ch[3]=='fast' or ch[4]=='cpu':pool.close()
-                process(src,job,credential,mode,both,update,check,ch,duration,warm=pool,usage=usage)
+                extra={}
+                if mode in ('fast','source'):
+                    extra=dict(parallel=cmd.get('parallel',3),extras=bool(cmd.get('extras',True)))
+                process(src,job,credential,mode,both,update,check,ch,duration,warm=pool,usage=usage,**extra)
             check()
             target=Path((job/'srt').read_text())
             complete=(job/'exported').exists()
             missing=(job/'incomplete').exists()
-            send(status=('字幕已保存' if complete else '已加载临时字幕，尚有未译条目' if missing else '试跑完成')+' · '+target.name,
+            send(status=(('原文已保存' if mode=='source' else '字幕已保存') if complete else '已加载临时字幕，尚有未译条目' if missing else '试跑完成')+' · '+target.name,
                  output=str(target) if complete else '',progress=1.0,finished=True)
             write(job/'load',str(time.time_ns()))
         except ledger.LimitReached as exc:send(status=str(exc),resume=True)
@@ -962,7 +1299,7 @@ def gui(job):
                     pool.close()
                     pool=WarmPool(lambda msg:send(device=msg))
                 elif action=='warm' and active:pool.start()
-                elif action=='run' and cmd['mode'] in ('bench','local','test','roll','full','export'):
+                elif action=='run' and cmd['mode'] in ('bench','local','test','roll','full','fast','source','export'):
                     busy=True;stop.clear()
                     for note in ('srt','exported','incomplete','load'):
                         (job/note).unlink(missing_ok=True)
