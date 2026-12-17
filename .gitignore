@@ -24,3 +24,13 @@
 !/Tests/test_pipeline.py
 !/Tests/test_playback.py
 !/Tests/warm_test.py
+!/LICENSE
+!/PRIVACY.md
+!/SECURITY.md
+!/THIRD_PARTY.md
+!/install.py
+!/scan.py
+!/Tests/test_security.py
+!/.github/
+!/.github/workflows/
+!/.github/workflows/privacy.yml

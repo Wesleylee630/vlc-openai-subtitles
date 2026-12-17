@@ -5,7 +5,7 @@ import Foundation
 struct Usage: Decodable,Identifiable {
     var id,title:String
     var requests,input,cached,output,unknown,errors:Int
-    var usd:Double
+    var usd,reserved:Double
 }
 struct Entry: Decodable,Identifiable {
     var id,name,kind:String
@@ -55,7 +55,8 @@ class Model: ObservableObject {
     @Published var missing=0
     @Published var entries=[Entry]()
     @Published var stats=[Usage]()
-    @Published var mode="roll"
+    @Published var mode="local"
+    @Published var budget=100
     var usesAudio:Bool {audio.indices.contains(track) && audio[track]}
     func send(_ data:[String:Any]){
         guard var message=try? JSONSerialization.data(withJSONObject:data) else {return}
@@ -69,7 +70,8 @@ class Model: ObservableObject {
         if ["test","roll","full"].contains(method){
             data["key"]=key
             data["saveKey"]=saveKey
-            if saveKey {key=""}
+            data["budget"]=budget
+            key=""
         }
         send(data)
     }
@@ -119,7 +121,7 @@ struct Screen:View {
                     .frame(width:42,height:42).background(accent,in:RoundedRectangle(cornerRadius:12))
                 VStack(alignment:.leading,spacing:4){
                     Text(m.title).font(.title3.bold()).lineLimit(1).truncationMode(.middle)
-                    Text("OpenAI Subtitles   /   VLC  0.5.0").font(.caption).foregroundStyle(.secondary)
+                    Text("OpenAI Subtitles   /   VLC  0.5.1").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 if let u=m.stats.first(where:{$0.id==m.movie}){
@@ -188,6 +190,13 @@ struct Screen:View {
                         SecureField("OpenAI API Key，留空使用钥匙串",text:$m.key).textFieldStyle(.roundedBorder)
                         Toggle("存入钥匙串",isOn:$m.saveKey)
                     }
+                    Picker("本片累计预算（预估）", selection:$m.budget) {
+                        Text("仅用缓存").tag(0)
+                        ForEach([25,50,100,200,500,1000], id:\.self){v in
+                            Text(String(format:"US$%.2f", Double(v)/100)).tag(v)
+                        }
+                    }
+                    Text("发送前预留费用，超时会保留预估额。适用于本机同一影片，实际费用以账单为准。").font(.caption).foregroundStyle(.secondary)
                     Text(m.mode=="roll" ? "随进度提前翻译约 120 秒。片段就绪后可以继续播放。" : m.mode=="test" ? "从当前秒开始译 2 分钟。后续整片翻译可复用已完成的条目。" : "处理整部影片。全部译完后保存同名 SRT，保留已有文件。")
                     Text("仅发送对白、最多 8 条上下文和本片词典。OpenAI 按用量计费。").font(.caption).foregroundStyle(.secondary)
                 }
@@ -204,7 +213,7 @@ struct Screen:View {
             }
         }
         HStack{Button("GPU 与 CPU 本地对照测试"){m.launch("bench")}.disabled(m.busy)
-            Text("使用公开日语样本").foregroundStyle(.secondary).font(.caption)}
+            Text("需要另行安装日语测试样本").foregroundStyle(.secondary).font(.caption)}
     }
     @ViewBuilder var glossary:some View{
         SectionCard(title:"本片人名与术语"){
@@ -228,6 +237,7 @@ struct Screen:View {
         ForEach(m.stats){u in
             SectionCard(title:u.title){
                 HStack {Text("\(u.requests) 次请求   ·   \(u.errors) 次异常");Spacer();Text(String(format:"约 US$%.5f",u.usd)).bold()}
+                if u.reserved > 0 {Text(String(format:"尚未确认的预留约 US$%.5f",u.reserved)).foregroundStyle(.orange)}
                 Text("输入 \(u.input)  ·  其中缓存 \(u.cached)  ·  输出 \(u.output)  ·  用量未知 \(u.unknown) 次").font(.callout.monospacedDigit())
             }
         }
@@ -290,7 +300,7 @@ class AppDelegate:NSObject,NSApplicationDelegate,NSWindowDelegate {
     var window:NSWindow!
     func applicationDidFinishLaunching(_ note:Notification){
         window=NSWindow(contentRect:NSRect(x:0,y:0,width:710,height:680),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
-        window.title="OpenAI Subtitles 0.5"
+        window.title="OpenAI Subtitles 0.5.1"
         window.contentView=NSHostingView(rootView:Screen(m:model))
         window.isReleasedWhenClosed=false;window.delegate=self
         window.center();window.makeKeyAndOrderFront(nil)

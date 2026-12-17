@@ -1,70 +1,61 @@
 # VLC OpenAI Subtitles
 
-A macOS extension for VLC 3 that translates local video dialogue into Simplified Chinese. A SwiftUI panel controls the subtitle source, language, translation window, film glossary, usage estimates and cache. The interface is in Simplified Chinese.
+A VLC 3 extension for Apple Silicon Macs. Read a text track or transcribe a local audio track with Whisper, translate dialogue into Simplified Chinese, then reuse the finished SRT on later viewings. The SwiftUI controls are in Simplified Chinese.
 
-Version 0.5.0. The repository contains source code and synthetic regression tests. Build the helper locally on Apple Silicon with macOS 14 or newer, Xcode Command Line Tools and Python 3.12.
+**v0.5.1** starts in local preview mode. Online translation requires your own OpenAI API key and may incur charges. No keys, speech models, sample media or prebuilt apps are included.
 
-## How it works
+> The online component uses GPT-4.1 mini. OpenAI lists January 14, 2027 as its [shutdown date](https://developers.openai.com/api/docs/deprecations). This release does not silently switch models. Offline transcription and export of complete caches are independent of this model.
 
-* Prefer embedded text tracks and matching SRT files for fast starts. For audio, select a track and use local Whisper Large V3 Turbo. Apple GPU support requires a CTranslate2 build with a working MPS backend. CPU inference is supported.
-* Preview the source locally, translate two minutes, follow playback with a rolling window of about 120 seconds, or process the entire film. A seek changes the priority of pending work.
-* Preserve overlapping dialogue. Checkpoint completed translations and retry unresolved IDs. Resume with the same source, language and glossary. A timed out request might already have been billed.
-* Save an SRT beside the video when all segments are translated. Existing files with different contents are preserved. A read only location falls back to the extension's Saved Subtitles directory. Select the track manually in VLC if it is not chosen automatically.
-* Keep automatic cleanup off by default. The optional retention settings apply to inactive segment caches and temporary sessions.
+## Install
 
-## Build and install
-
-Quit VLC and back up any existing extension before replacing it. Run the commands from the repository root. The build creates a locally signed application inside the ignored build directory. The application is not notarized.
+Use macOS 14 or later, Apple Silicon, VLC 3, a native arm64 Python 3.12 and the Xcode Command Line Tools with Swift. Download the source installer from Releases and extract it. Quit VLC. From the extracted directory run the following command as your normal user.
 
 ```bash
-bash build.sh
+python3.12 -IB install.py
+```
+
+If a previous installation exists, run `python3.12 -IB install.py --upgrade` instead. The installer builds and signs the SwiftUI helper locally, creates a separate Python environment, downloads hash-pinned wheels from PyPI, verifies imports and keeps the previous entry point and helper under a backup directory. Review the installer before running it. No administrator access or changes to Gatekeeper are required. This is a source distribution. The locally signed build has no Apple Developer ID or notarization.
+
+The installed files live in the VLC user extension directory.
+
+```bash
 EXT="$HOME/Library/Application Support/org.videolan.vlc/lua/extensions"
 D="$EXT/OpenAISubs"
-mkdir -p "$D/Studio5"
 ```
 
-If upgrading an existing v0.4.3 installation, keep the existing virtual environment, model directory and compatible GPU libraries. For a fresh installation, create a dedicated environment first.
+The installer prints the new runtime location. Keep older runtimes if you want to roll back. To restore an earlier build, quit VLC, set aside the new OpenAI_Subtitles.lua and Studio5, and restore the corresponding items from the installer backup to their original locations. Backups may include private information from an older build.
 
-```bash
-python3.12 -m venv "$D/venv"
-"$D/venv/bin/python3" -m pip install -r requirements.txt
-touch "$D/venv/complete"
-```
+## Choose a source
 
-For either installation, copy the extension and the built helper.
+1. Open a local video in VLC. Choose OpenAI Subtitles from the extensions menu. Select an embedded text track or a matching SRT for the quickest start. Image based subtitles are not supported.
+2. For speech, select the audio track and language. First obtain the CTranslate2 files from [the pinned Whisper Large V3 Turbo revision](https://huggingface.co/dropbox-dash/faster-whisper-large-v3-turbo/tree/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf). Put model.bin, tokenizer.json, vocabulary.json, preprocessor_config.json and config.json directly in `$D/TurboV4`. Run `python3.12 -IB install.py --verify-model` to check their SHA-256 digests. Model downloads are manual. The optional English Base profile also requires an existing local installation.
+3. Use **本地试跑** to preview the source locally. **优先使用 GPU** requests Metal if supported by the installed CTranslate2 build. The app can fall back to CPU. The device indicator reports the active backend. The optional benchmark requires a separate reference sample.
+4. Add preferred spellings in **影片词典** before translating. A different glossary selects a different translation cache. Pick **译 2 分钟** for a short translation, **滚动翻译** to follow playback with up to about 120 seconds of lookahead, or **翻译整片** to finish the whole film. Leave VLC and the helper open during processing.
+5. A completed file is saved beside the video when possible. Existing files with different contents are preserved. A read only directory falls back to `$D/Saved Subtitles`. Select the track manually in VLC if necessary. **导出缓存** exports a complete cache without contacting OpenAI.
 
-```bash
-cp Install/Studio5/{engine,clock,ledger}.py "$D/Studio5/"
-ditto Install/Studio5/Subtitles.app "$D/Studio5/Subtitles.app"
-cp Install/OpenAI_Subtitles.lua "$EXT/"
-```
+## Spending and privacy
 
-Text tracks work without speech weights. To use the Turbo audio profile, place the CTranslate2 files from [faster-whisper-large-v3-turbo](https://huggingface.co/dropbox-dash/faster-whisper-large-v3-turbo/tree/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf) directly inside `$D/TurboV4`. The loader checks for model.bin (1,617,884,929 bytes), config.json, tokenizer.json, vocabulary.json and preprocessor_config.json. The optional benchmark requires a separate matching Japanese speech sample. Neither the model nor the speech sample is included.
+The per-film estimate starts at US$1. The picker also offers cache only, US$0.25, US$0.50, US$2, US$5 and US$10. The selected limit applies to this run. Accumulated usage and unconfirmed reservations persist locally for the film across restarts, tracks and glossaries. Limits are checked before each attempt, including retries. The guard uses conservative request estimates and can pause early. A timeout can leave a reservation outstanding. See [privacy and costs](PRIVACY.md) for the scope and limitations.
 
-Open a local video and start OpenAI Subtitles from the VLC extensions menu. Use 本地试跑 to check extraction or transcription first. A complete cached translation can be exported using 导出缓存 without a translation request.
+## Verify the source
 
-## Data and billing
-
-Translation uses the OpenAI API and may incur charges. Supply a key through the app at runtime. Saving it in macOS Keychain is optional. Never commit credentials. The translation request includes dialogue, up to eight previous translated entries and the selected glossary. Audio transcription runs locally. The optional English Base profile may fetch model weights on first use.
-
-Files under OpenAISubs can contain media paths, dialogue, glossaries and usage counters. Keep that directory outside the repository. Use the in-app usage panel for estimates and check the provider's billing records for actual costs. A different glossary or changed input file can select a different cache.
-
-## Offline checks
-
-Use the dedicated Python environment. The main tests use temporary media and simulated translation responses.
+Run the following commands in a Git checkout using Python 3.12. The offline suite uses synthetic data and simulated translation replies. Set RUNTIME to the runtime directory printed by the installer.
 
 ```bash
 set -e
-for t in review recovery test_pipeline test_export management bridge_test
+python3.12 -IB scan.py --history
+for t in review recovery test_pipeline test_export management bridge_test test_security
 do
-    "$D/venv/bin/python3" -IB "Tests/$t.py"
+    "$RUNTIME/bin/python3" -IB "Tests/$t.py"
 done
 ```
 
-The playback test requires VLC in Applications. The Lua test uses LuaJIT from IINA or a Lua 5.1 compatible library specified by LUA51_DYLIB. The optional preloading test runs against the installed extension and requires its Turbo weights and reference speech sample.
+Optional checks use VLC under Applications, a LuaJIT 5.1 library from IINA or LUA51_DYLIB, and an installation with Turbo and the separate test sample.
 
 ```bash
-"$D/venv/bin/python3" -IB Tests/test_playback.py
-"$D/venv/bin/python3" -IB Tests/test_lua.py
-D="$D" "$D/venv/bin/python3" -IB Tests/warm_test.py
+"$RUNTIME/bin/python3" -IB Tests/test_playback.py
+"$RUNTIME/bin/python3" -IB Tests/test_lua.py
+D="$D" "$RUNTIME/bin/python3" -IB Tests/warm_test.py
 ```
+
+See [security](SECURITY.md), [component credits](THIRD_PARTY.md) and the [MIT license](LICENSE). This project is independent of VideoLAN and OpenAI.
