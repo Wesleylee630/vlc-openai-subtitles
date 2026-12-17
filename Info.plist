@@ -3,8 +3,8 @@
 <plist version="1.0"><dict>
 <key>CFBundleName</key><string>OpenAI Subtitles</string>
 <key>CFBundleIdentifier</key><string>local.vlc.openai-subtitles</string>
-<key>CFBundleVersion</key><string>6</string>
-<key>CFBundleShortVersionString</key><string>0.5.1</string>
+<key>CFBundleVersion</key><string>7</string>
+<key>CFBundleShortVersionString</key><string>0.6.0</string>
 <key>CFBundleExecutable</key><string>Subtitles</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>

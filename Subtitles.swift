@@ -57,6 +57,8 @@ class Model: ObservableObject {
     @Published var stats=[Usage]()
     @Published var mode="local"
     @Published var budget=100
+    @Published var parallel=3
+    @Published var extras=true
     var usesAudio:Bool {audio.indices.contains(track) && audio[track]}
     func send(_ data:[String:Any]){
         guard var message=try? JSONSerialization.data(withJSONObject:data) else {return}
@@ -67,7 +69,11 @@ class Model: ObservableObject {
         if busy {return}
         busy=true
         var data:[String:Any]=["action":"run","mode":method,"dual":dual,"track":track,"language":language,"gpu":gpu,"history":historyIndex]
-        if ["test","roll","full"].contains(method){
+        if method=="fast" {
+            data["parallel"]=parallel
+            data["extras"]=extras
+        }
+        if ["test","roll","full","fast"].contains(method){
             data["key"]=key
             data["saveKey"]=saveKey
             data["budget"]=budget
@@ -113,7 +119,7 @@ struct Screen:View {
     @ObservedObject var m:Model
     var accent:Color {Color(red:0.04,green:0.48,blue:0.5)}
     let items=[("字幕","captions.bubble"),("影片词典","book"),("API 用量","chart.bar"),("本地缓存","externaldrive")]
-    let modes=[("local","本地试跑"),("test","译 2 分钟"),("roll","滚动翻译"),("full","翻译整片")]
+    let modes=[("local","本地试跑"),("test","译 2 分钟"),("roll","实时翻译"),("fast","极速整片"),("source","仅提取原文")]
     var body:some View{
         VStack(spacing:0){
             HStack(spacing:12){
@@ -121,7 +127,7 @@ struct Screen:View {
                     .frame(width:42,height:42).background(accent,in:RoundedRectangle(cornerRadius:12))
                 VStack(alignment:.leading,spacing:4){
                     Text(m.title).font(.title3.bold()).lineLimit(1).truncationMode(.middle)
-                    Text("OpenAI Subtitles   /   VLC  0.5.1").font(.caption).foregroundStyle(.secondary)
+                    Text("OpenAI Subtitles   /   VLC  0.6.0").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 if let u=m.stats.first(where:{$0.id==m.movie}){
@@ -183,12 +189,21 @@ struct Screen:View {
             SectionCard(title:"播放与翻译"){
                 Picker("模式",selection:$m.mode){ForEach(modes.indices,id:\.self){i in Text(modes[i].1).tag(modes[i].0)}}
                     .labelsHidden().pickerStyle(.segmented)
-                if m.mode=="local"{
+                if m.mode=="source"{
+                    Text("在本机处理整部影片，保存原文 SRT。已有原文会直接复用，无需密钥。")
+                } else if m.mode=="local"{
                     Text("仅在本机提取或识别原文，不读取密钥，不调用 API。")
                 } else {
                     HStack {
                         SecureField("OpenAI API Key，留空使用钥匙串",text:$m.key).textFieldStyle(.roundedBorder)
                         Toggle("存入钥匙串",isOn:$m.saveKey)
+                    }
+                    if m.mode=="fast" {
+                        Picker("并行翻译",selection:$m.parallel){
+                            ForEach(1...3,id:\.self){n in Text("\(n) 批").tag(n)}
+                        }.pickerStyle(.segmented)
+                        Toggle("同时保留原文、中文和双语 SRT",isOn:$m.extras)
+                        Text("当前播放位置优先。并行批次可能只拿到相邻原文，人名建议加入影片词典。").font(.caption).foregroundStyle(.secondary)
                     }
                     Picker("本片累计预算（预估）", selection:$m.budget) {
                         Text("仅用缓存").tag(0)
@@ -200,8 +215,9 @@ struct Screen:View {
                     Text(m.mode=="roll" ? "随进度提前翻译约 120 秒。片段就绪后可以继续播放。" : m.mode=="test" ? "从当前秒开始译 2 分钟。后续整片翻译可复用已完成的条目。" : "处理整部影片。全部译完后保存同名 SRT，保留已有文件。")
                     Text("仅发送对白、最多 8 条上下文和本片词典。OpenAI 按用量计费。").font(.caption).foregroundStyle(.secondary)
                 }
-                if m.changed {Text("词典尚未保存，请先在影片词典页保存。").foregroundStyle(.orange)}
+                if m.changed && m.mode != "local" && m.mode != "source" {Text("词典尚未保存，请先在影片词典页保存。").foregroundStyle(.orange)}
             }.disabled(m.busy)
+            .onChange(of:m.mode){_,_ in m.resume=false}
             if !m.history.isEmpty {
                 SectionCard(title:"已有缓存"){
                     HStack{
@@ -287,8 +303,8 @@ struct Screen:View {
                 if m.output != ""{Button("显示文件"){NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath:m.output)])}}
                 if m.busy {Button("停止"){m.send(["action":"stop"])}}
                 else if !m.choices.isEmpty && m.tab==0 {
-                    Button(m.resume ? "继续处理" : m.mode=="local" ? "本地试跑" : "开始翻译"){m.launch(m.mode)}
-                        .buttonStyle(.borderedProminent).controlSize(.large).disabled(m.changed && m.mode != "local")
+                    Button(m.resume ? "继续处理" : m.mode=="source" ? "提取原文" : m.mode=="local" ? "本地试跑" : "开始翻译"){m.launch(m.mode)}
+                        .buttonStyle(.borderedProminent).controlSize(.large).disabled(m.changed && m.mode != "local" && m.mode != "source")
                 }
             }
         }.padding(.horizontal,20).padding(.vertical,14)
@@ -300,7 +316,7 @@ class AppDelegate:NSObject,NSApplicationDelegate,NSWindowDelegate {
     var window:NSWindow!
     func applicationDidFinishLaunching(_ note:Notification){
         window=NSWindow(contentRect:NSRect(x:0,y:0,width:710,height:680),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
-        window.title="OpenAI Subtitles 0.5.1"
+        window.title="OpenAI Subtitles 0.6.0"
         window.contentView=NSHostingView(rootView:Screen(m:model))
         window.isReleasedWhenClosed=false;window.delegate=self
         window.center();window.makeKeyAndOrderFront(nil)

@@ -4,7 +4,7 @@
 
 Local preview extracts text or transcribes audio on the Mac. It does not use the OpenAI API or retrieve an API key. No analytics service is configured. Installation contacts PyPI. Models and the optional reference sample are separate downloads.
 
-The extension stores original and translated text in segment caches. The per-film SQLite ledger in OpenAISubs/Library5 stores a hash derived from the file path, size and modification time, glossary entries, settings, token counts, request status and outstanding cost estimates. New film labels use a short hash. The current title is visible in the window. Previous versions may have retained filenames and session files. An upgrade does not erase those records.
+The extension stores original dialogue in a separate reusable segment cache and also retains the source with translated segments. Clearing both removes both cached copies. The original export mode saves an SRT or reuses the selected external SRT. Fast mode can save three language variants beside the video by default. The per-film SQLite ledger in OpenAISubs/Library5 stores a hash derived from the file path, size and modification time, glossary entries, settings, token counts, request status and outstanding cost estimates. New film labels use a short hash. The current title is visible in the window. Previous versions may have retained filenames and session files. An upgrade does not erase those records.
 
 New local cache directories are restricted to the current user. Cache contents are not encrypted by the app. Other programs running as the same user may be able to read them. A temporary session may include playback position, media path, dialogue and output path. The helper removes the media descriptor after reading it and attempts to remove session text on exit. A crash can leave data behind. Finished subtitles saved beside the video may be shared by a synchronized or network folder.
 
@@ -12,7 +12,7 @@ Automatic cleanup is off by default. You can move eligible cache entries to the 
 
 ## Online translation
 
-When you explicitly request translation, the helper submits dialogue, up to eight prior translated pairs, the film glossary and translation instructions to the OpenAI Chat Completions endpoint. The audio, video and media path are not included as separate request fields. Check the chosen subtitle file and glossary before sending them. Text can itself contain personal information. Only use material you are authorized to process.
+When you explicitly request translation, the helper submits dialogue, up to eight previous entries with available translations, the film glossary and translation instructions to the OpenAI Chat Completions endpoint. The audio, video and media path are not included as separate request fields. Check the chosen subtitle file and glossary before sending them. Text can itself contain personal information. Only use material you are authorized to process.
 
 Credentials are supplied at runtime. Optional storage uses macOS Keychain. The API key is used in an HTTPS authorization header. It is not intended for log files or the usage database. Requests set store to false. This setting does not guarantee zero retention. Consult [OpenAI data controls](https://developers.openai.com/api/docs/guides/your-data) for current policies.
 

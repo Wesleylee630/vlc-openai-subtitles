@@ -47,14 +47,14 @@ def deploy(ext, upgrade):
     root = ext/'OpenAISubs'
     for p in (ext, root):
         safe_dir(p)
-    targets = [root/'Studio5', ext/'OpenAI_Subtitles.lua']
+    targets = [root/'Studio6', ext/'OpenAI_Subtitles.lua']
     if any(p.is_symlink() for p in targets):
         raise SystemExit('Refusing to replace a symlink.')
     if not upgrade and any(p.exists() for p in targets):
         raise SystemExit('An installation exists. Quit VLC and use --upgrade to back it up first.')
     subprocess.run(['/bin/bash',str(SRC/'build.sh')], check=True)
     # A separate, final location is needed because venv launchers use absolute paths.
-    runtime=Path(tempfile.mkdtemp(prefix='runtime051-',dir=root))
+    runtime=Path(tempfile.mkdtemp(prefix='runtime060-',dir=root))
     changes=[]
     try:
         subprocess.run([sys.executable,'-I','-m','venv',str(runtime)],check=True)
@@ -67,7 +67,7 @@ def deploy(ext, upgrade):
         (runtime/'complete').touch()
         with tempfile.TemporaryDirectory(prefix='.setup-',dir=root) as d:
             stage=Path(d)
-            helper=stage/'Studio5'
+            helper=stage/'Studio6'
             helper.mkdir()
             for name in ('engine.py','clock.py','ledger.py'):
                 shutil.copyfile(SRC/'Install/Studio5'/name,helper/name)
@@ -95,7 +95,7 @@ def deploy(ext, upgrade):
         shutil.rmtree(runtime,ignore_errors=True)
         raise
     if backup:print('Previous extension kept in',backup)
-    print('Installed v0.5.1. Runtime:',runtime)
+    print('Installed v0.6.0. Runtime:',runtime)
     print('Reopen VLC and choose OpenAI Subtitles.')
 
 
