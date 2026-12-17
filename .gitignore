@@ -1,0 +1,26 @@
+# This repository contains source only. Keep runtime and local metadata out.
+*
+!/.gitignore
+!/README.md
+!/Info.plist
+!/Subtitles.swift
+!/build.sh
+!/requirements.txt
+!/Install/
+!/Install/OpenAI_Subtitles.lua
+!/Install/Studio5/
+!/Install/Studio5/clock.py
+!/Install/Studio5/engine.py
+!/Install/Studio5/ledger.py
+!/Tests/
+!/Tests/bridge_test.py
+!/Tests/fixture.py
+!/Tests/management.py
+!/Tests/probe_vlc.py
+!/Tests/recovery.py
+!/Tests/review.py
+!/Tests/test_export.py
+!/Tests/test_lua.py
+!/Tests/test_pipeline.py
+!/Tests/test_playback.py
+!/Tests/warm_test.py
