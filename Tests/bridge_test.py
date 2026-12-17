@@ -31,7 +31,9 @@ with tempfile.TemporaryDirectory() as tmp:
     source=p/'test.mkv'
     runpy.run_path(str(base/'fixture.py'))['fixture'](source)
     job=p/'session-123456';job.mkdir();(job/'media').write_text(str(source));(job/'position').write_text('0')
+    seen=[]
     def api(data,key):
+        seen.append(1)
         assert key=='synthetic'
         lines=json.loads(data['messages'][1]['content'])['lines']
         return {'choices':[{'message':{'content':json.dumps({k:'译文' for k in lines})}}],'usage':{'prompt_tokens':60,'completion_tokens':6}}
@@ -42,9 +44,15 @@ with tempfile.TemporaryDirectory() as tmp:
             assert until('choices')
             q.put(dict(action='terms',terms='A = 阿'))
             until('terms','A = 阿')
-            q.put(dict(action='run',mode='full',track=0,language=0,dual=True,key='synthetic'))
+            q.put(dict(action='run',mode='source',track=0,language=0,dual=True))
             until('finished',True);until('busy',False)
-            assert (job/'load').exists() and source.with_suffix('.srt').exists()
+            assert not seen and (job/'load').exists()
+            first=Path((job/'srt').read_text())
+            assert first.is_file() and 'Hello world.' in first.read_text()
+            view.records.clear()
+            q.put(dict(action='run',mode='fast',track=0,language=0,parallel=3,extras=True,dual=True,key='synthetic'))
+            until('finished',True);until('busy',False)
+            assert seen and (job/'load').exists() and source.with_suffix('.srt').exists() and source.with_suffix('.zh.srt').exists()
             assert 'synthetic' not in json.dumps(view.records)
             assert any(r.get('stats') and r['stats'][0]['input'] for r in view.records)
             q.put(dict(action='inspect'));assert until('entries')

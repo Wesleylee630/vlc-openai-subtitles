@@ -1,7 +1,7 @@
 """Run the pre-load protocol on a known public speech sample on this Mac."""
 import runpy,os,time,sys
 from pathlib import Path
-source=Path(os.environ['D'])/'Studio5/engine.py'
+source=Path(os.environ['D'])/'Studio6/engine.py'
 m=runpy.run_path(str(source))
 sample=m['TURBO']/'jp-test.wav'
 assert m['turbo_ready']()

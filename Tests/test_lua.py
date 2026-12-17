@@ -1,6 +1,6 @@
 """Exercise the shipped entry point in LuaJIT with a fake VLC and an in-memory job."""
 import ctypes as C
-import os, sys
+import os, sys, re
 from pathlib import Path
 
 lib=C.CDLL(os.environ.get("LUA51_DYLIB","/Applications/IINA.app/Contents/Frameworks/libluajit-5.1.2.dylib"))
@@ -12,7 +12,7 @@ entry=Path(sys.argv[1]) if len(sys.argv)>1 else Path(__file__).resolve().parent.
 stub=r"""
 local root='root/lua/extensions/OpenAISubs'
 local session=root..'/session-123456'
-local files={[root..'/Studio5/engine.py']='stub',[root..'/venv/complete']='true',
+local files={[root..'/Studio6/engine.py']='stub',[root..'/venv/complete']='true',
     [session..'/state']='ready',[session..'/rev']='1',
     [session..'/cues']='1000\t2000\tA\tB\n2000\t3000\tC\n60000\t61000\tD'}
 local ticks,launches,loads,clears,closed=0,0,0,0,0
@@ -52,8 +52,12 @@ assert(table.concat(captions,'|')=='A\nB|C|D' and clears>=2)
 assert(files[session..'/position']=='60345' and files[session..'/cancel']=='1')
 assert(files[session..'/media']=="/it's a clip.mkv")
 """
+text=entry.read_text()
+runtime=re.search(r'root\.\."/(venv|runtime060-[a-z0-9_-]+)/bin/python3"',text)
+assert runtime and '/'+runtime.group(1)+'/complete' in text
+stub=stub.replace('/venv/complete','/'+runtime.group(1)+'/complete')
 try:
-    if lib.luaL_loadstring(L,(entry.read_text()+stub).encode()) or lib.lua_pcall(L,0,0,0):
+    if lib.luaL_loadstring(L,(text+stub).encode()) or lib.lua_pcall(L,0,0,0):
         raise RuntimeError(lib.lua_tolstring(L,-1,None))
 finally:
     lib.lua_close(L)
